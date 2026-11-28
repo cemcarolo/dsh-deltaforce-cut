@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Delta Force kill cut",
+    "description": "Turns Delta Force recordings into kill highlights: reads kill banners, drops assists and AI kills, cuts to the shot that landed, and can emit a JianyingPro draft.",
+    "detail": "docs/DETAIL.md"
+  }
+}

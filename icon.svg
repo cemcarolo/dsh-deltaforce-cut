@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" width="96" height="96" role="img" aria-label="Delta Force kill cut">
+  <rect x="0" y="0" width="96" height="96" rx="22" fill="#0f1317"/>
+  <rect x="0.75" y="0.75" width="94.5" height="94.5" rx="21.25" fill="none" stroke="#22303c" stroke-width="1.5"/>
+  <circle cx="40" cy="50" r="19" fill="none" stroke="#ff7a1a" stroke-width="4"/>
+  <circle cx="40" cy="50" r="6.5" fill="#ff7a1a"/>
+  <path d="M40 22v9M40 69v9M12 50h9M59 50h9" stroke="#ff7a1a" stroke-width="4" stroke-linecap="round"/>
+  <path d="M62 82L88 30" stroke="#e9eff5" stroke-width="5.5" stroke-linecap="round"/>
+  <path d="M62 82L88 30" stroke="#0f1317" stroke-width="1.6" stroke-linecap="round" stroke-dasharray="4 4"/>
+</svg>

@@ -1,0 +1,29 @@
+{
+  "name": "dsh-deltaforce-cut",
+  "version": "1.0.0",
+  "description": "Cut Delta Force gameplay into kill highlights and JianyingPro drafts. · 三角洲击杀高光剪辑：扫横幅判击杀、找枪声卡点、出片并生成剪映草稿。",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "icon": "./icon.svg",
+  "files": [
+    "index.js",
+    "SKILL.md",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg",
+    "README.md"
+  ],
+  "keywords": ["dsh-plugin", "delta-force", "jianying", "video-editing", "skill"],
+  "license": "MIT",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

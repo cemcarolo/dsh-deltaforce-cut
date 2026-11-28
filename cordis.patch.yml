@@ -1,0 +1,4 @@
+# 本 bundle 只注册一个 skill；不需要任何外部服务或配置。
+- insert:
+    - id: deltaforce-cut
+      name: 'dsh-deltaforce-cut'
