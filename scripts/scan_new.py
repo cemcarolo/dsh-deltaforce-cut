@@ -1,4 +1,4 @@
-"""扫描素材：OCR 找击杀横幅 + 观战状态 + 音频能量，输出带判定理由的建议剪辑区间。
+"""扫描素材：OCR 找击杀横幅 + 观战状态 + 音频能量，输出剪辑建议和待复核区间。
 
 用法：
     python scan_new.py <tag> <视频1> [视频2 ...] [选项]
@@ -17,7 +17,7 @@
 2) **观战只标记、不硬删**。底栏出现「等待救援/请求救援/退出观战」时，屏幕上的击倒击败是队友打的；
    报告里标 `verdict=观战(非本人)`，默认不进建议区间，但位置和原文都留着，用户可以捞回来。
 3) **协助击败要有归属**。若「协助击败 X」之前 8 秒内出现过「击倒 X」，说明是他自己击倒、队友补刀，
-   仍然算他的战果（`verdict=收(自己击倒+队友补刀)`）。否则是纯助攻，剔除。
+   仍然算他的战果。没有同目标击倒证据时标为待复核，避免把 OCR 漏掉的击倒当成纯助攻。
 4) **长文件分片并行**。72 分钟的单文件没法靠"一文件一进程"提速，按时间切片并行，边界留 8 秒重叠后去重。
 
 依赖：numpy、imageio-ffmpeg、winsdk（Windows.Media.Ocr，**仅 Windows**）
@@ -43,6 +43,7 @@ from winsdk.windows.storage import FileAccessMode, StorageFile  # noqa: E402
 
 FF = imageio_ffmpeg.get_ffmpeg_exe()
 SCAN_FPS = 12
+UPSCALE = 1  # 运行时按源高度设：<720p 自动放大 2 倍再 OCR（540p 原分辨率 0 召回）
 CHUNK_SEC = 600.0
 CHUNK_OVERLAP = 8.0
 KEYWORDS = ["灭队", "击败", "击倒", "淘汰", "击杀", "干掉", "处决", "重创"]
@@ -55,6 +56,12 @@ ASSIST_LOOKBACK = 8.0
 LEAD = 2.0
 HOLD = 1.0
 HOLD_WIPE = 2.5
+REVIEW_LOOKAROUND = 8.0
+REVIEW_REASONS = {
+    "unmatched_assist": "助攻归属待确认（回找本人击倒）",
+    "knock_followup": "只读到击倒（核对后续击败或灭队）",
+    "audio_without_ocr": "音频高能未被 OCR 剪辑建议覆盖",
+}
 
 
 def probe_duration(src):
@@ -66,6 +73,23 @@ def probe_duration(src):
             h, m, sec = t.split(":")
             return int(h) * 3600 + int(m) * 60 + float(sec)
     return 0.0
+
+
+def probe_height(src):
+    """源视频高度。540p 直播回放用 Windows OCR 读不出横幅，必须先放大。"""
+    p = subprocess.run([FF, "-hide_banner", "-i", src], capture_output=True)
+    for line in p.stderr.decode("utf-8", "replace").splitlines():
+        if "Video:" in line:
+            m = re.search(r"(\d{2,5})x(\d{2,5})", line)
+            if m:
+                return int(m.group(2))
+    return 0
+
+
+def upscale_factor(src):
+    """高度 < 720 时返回 2（放大两倍），否则 1。实测 960x540 原始分辨率 OCR 0 召回。"""
+    h = probe_height(src)
+    return 2 if 0 < h < 720 else 1
 
 
 async def ocr_text(path, engine):
@@ -88,6 +112,7 @@ def extract_band(src, d, band, fps, start, dur, engine):
             pass
     pattern = os.path.join(d, "f_%05d.jpg")
     crop = f"crop=iw*{w}:ih*{h}:iw*{x}:ih*{y}"
+    pre = f"scale=iw*{UPSCALE}:ih*{UPSCALE}:flags=lanczos," if UPSCALE > 1 else ""
     cmd = [FF, "-hide_banner", "-y"]
     if start > 0:
         cmd += ["-ss", f"{start:.3f}"]
@@ -95,7 +120,7 @@ def extract_band(src, d, band, fps, start, dur, engine):
         cmd += ["-t", f"{dur:.3f}"]
     if engine == "keyframe":
         cmd += ["-skip_frame", "nokey"]
-    cmd += ["-i", src, "-vf", (f"{crop}" if engine == "keyframe" else f"fps={fps},{crop}")]
+    cmd += ["-i", src, "-vf", (f"{pre}{crop}" if engine == "keyframe" else f"fps={fps},{pre}{crop}")]
     if engine == "keyframe":
         cmd += ["-fps_mode", "vfr"]
     cmd += ["-q:v", "2", pattern]
@@ -184,12 +209,17 @@ def same_player(a, b):
 
 def annotate(events, spans):
     """给每个事件加 verdict / reason。"""
-    for e in events:
+    for index, e in enumerate(events):
         e["spectated"] = any(s["start"] <= e["start"] <= s["end"] for s in spans)
         e["verdict"], e["reason"] = "收", ""
 
         if e["spectated"]:
             e["verdict"], e["reason"] = "排除", "观战（底栏出现等待救援/请求救援/退出观战，非本人击杀）"
+            continue
+
+        text = e["text"]
+        if "击败干员" in text and any(title in text for title in ("撤离成功", "撤离失败")):
+            e["verdict"], e["reason"] = "排除", "结算界面"
             continue
 
         kws = set(e["kws"])
@@ -202,25 +232,25 @@ def annotate(events, spans):
             e["verdict"], e["reason"] = "排除", "AI 小兵"
             continue
 
-        if "协助击败" in e["text"]:
-            who = name_after(e["text"], "协助击败")
+        assist = next((word for word in ("协助击败", "助击败") if word in text), None)
+        if assist:
+            who = name_after(text, assist)
             prior = None
-            for p in events:
-                if p is e or p["start"] > e["start"]:
+            for previous_index in range(index - 1, -1, -1):
+                previous = events[previous_index]
+                if e["start"] - previous["start"] > ASSIST_LOOKBACK:
+                    break
+                if previous["verdict"] != "收" or ("击倒" not in previous["kws"] and "击倒" not in previous["text"]):
                     continue
-                if e["start"] - p["start"] > ASSIST_LOOKBACK:
-                    continue
-                if "击倒" not in p["kws"] and "击倒" not in p["text"]:
-                    continue
-                pw = name_after(p["text"], "击倒")
-                if same_player(who, pw) or (who and pw and (who[:2] == pw[:2])):
-                    prior = p
+                previous_name = name_after(previous["text"], "击倒")
+                if same_player(who, previous_name) or (who and previous_name and who[:2] == previous_name[:2]):
+                    prior = previous
                     break
             if prior is not None:
                 e["verdict"] = "收"
                 e["reason"] = f"自己击倒（{prior['start']:.1f}s）+ 队友补刀"
             else:
-                e["verdict"], e["reason"] = "排除", "纯助攻（前面没有他的击倒）"
+                e["verdict"], e["reason"] = "待复核", "未识别到同目标击倒，回看助攻前的动作"
             continue
 
         if "击败" in e["text"] or "击杀" in e["text"]:
@@ -230,6 +260,14 @@ def annotate(events, spans):
         elif "淘汰" in e["text"]:
             e["verdict"], e["reason"] = "排除", "淘汰播报（非自己击杀）"
     return events
+
+
+def finishes_knock(knock, followups):
+    return any(
+        knock["start"] <= event["start"] <= knock["end"] + SEQUENCE_GAP
+        and {"击败", "击杀", "灭队"}.intersection(event["kws"])
+        for event in followups
+    )
 
 
 def sequences(events, duration, spans=None):
@@ -255,11 +293,61 @@ def sequences(events, duration, spans=None):
         first, last = g[0], g[-1]
         wipe = any("灭队" in k for e in g for k in e["kws"])
         start = max(0.0, first["start"] - LEAD)
-        end = min(duration - 0.05, last["end"] + (HOLD_WIPE if wipe else HOLD))
+        continued = any("击倒" in event["kws"] and finishes_knock(event, g) for event in g)
+        end = min(duration - 0.05, last["end"] + (HOLD_WIPE if wipe or continued else HOLD))
+        if end <= start:
+            continue
         out.append({"in": round(start, 2), "out": round(end, 2), "dur": round(end - start, 2),
                     "wipe": wipe, "steps": [f"{e['start']:.1f}s {''.join(e['kws'])}" for e in g],
                     "text": " → ".join(e["text"][:40] for e in g)})
     return out
+
+
+def review_windows(events, audio, spans, suggestions, duration):
+    pending = []
+    confirmed = [event for event in events if event["verdict"] == "收"]
+    covered = [(span["start"], span["end"]) for span in spans]
+    covered.extend((clip["in"], clip["out"]) for clip in suggestions)
+
+    def add(start, end, reason, peak=0):
+        start, end = max(0.0, start), min(duration, end)
+        if end > start:
+            pending.append({"in": round(start, 2), "out": round(end, 2), "reasons": [reason], "peak": peak})
+
+    for event in events:
+        if event["verdict"] == "待复核":
+            add(event["start"] - REVIEW_LOOKAROUND - LEAD, event["end"] + REVIEW_LOOKAROUND, "unmatched_assist")
+        elif event["verdict"] == "收" and "击倒" in event["kws"] and not finishes_knock(event, confirmed):
+            add(event["start"] - REVIEW_LOOKAROUND, event["end"] + REVIEW_LOOKAROUND, "knock_followup")
+
+    for hot in audio:
+        if not any(start <= hot["start"] and hot["end"] <= end for start, end in covered):
+            add(hot["start"] - 3.0, hot["end"] + 4.0, "audio_without_ocr", hot["peak"])
+
+    merged = []
+    for window in sorted(pending, key=lambda item: item["in"]):
+        if merged and window["in"] <= merged[-1]["out"]:
+            previous = merged[-1]
+            previous["out"] = max(previous["out"], window["out"])
+            previous["peak"] = max(previous["peak"], window["peak"])
+            previous["reasons"] = list(dict.fromkeys(previous["reasons"] + window["reasons"]))
+        else:
+            merged.append(window)
+
+    def priority(window):
+        reasons = window["reasons"]
+        return ("unmatched_assist" not in reasons, "knock_followup" not in reasons, -window["peak"], window["in"])
+
+    return sorted(merged, key=priority)
+
+
+def finalize_report(data):
+    for name, result in data.items():
+        if name.startswith("_"):
+            continue
+        events = annotate(result["ocr"], result["spectate_spans"])
+        result["suggest"] = sequences(events, result["dur"], result["spectate_spans"])
+        result["review"] = review_windows(events, result["audio_hot"], result["spectate_spans"], result["suggest"], result["dur"])
 
 
 def plan_chunks(dur, chunk, jobs):
@@ -278,6 +366,8 @@ def plan_chunks(dur, chunk, jobs):
 
 def process_one(task):
     idx, src, tag, fps, engine, bands, start, dur, total = task
+    global UPSCALE
+    UPSCALE = upscale_factor(src)
     tmp = os.path.join(WS, "proj", "render_tmp", tag)
     root = os.path.join(tmp, f"c{idx}_{int(start)}")
     hits, spectate, frames = [], [], 0
@@ -326,16 +416,22 @@ def main():
     sig = {s: [os.path.getsize(s), int(os.path.getmtime(s))] for s in srcs}
     # bands 是 tuple，写进 JSON 会变成 list；比较前统一成 list of list，否则缓存永远不命中
     bands_key = [list(b) for b in bands]
-    key = {"_signature": sig, "_engine": engine, "_bands": bands_key, "_fps": fps, "_chunk": chunk}
+    key = {"_signature": sig, "_engine": engine, "_bands": bands_key, "_fps": fps, "_chunk": chunk,
+           "_upscale": {s: upscale_factor(s) for s in srcs}}
     if not force and os.path.exists(cache_path):
         try:
-            old = json.load(open(cache_path, encoding="utf-8"))
-            if all(old.get(k) == v for k, v in key.items()):
-                print(f"命中缓存：{cache_path}（--force 可强制重扫）")
-                print_report(old, missing, tmp)
-                return 0
-        except Exception:
-            pass
+            with open(cache_path, encoding="utf-8") as cached:
+                old = json.load(cached)
+        except (OSError, ValueError):
+            old = None
+        if isinstance(old, dict) and all(old.get(k) == v for k, v in key.items()):
+            print(f"命中缓存：{cache_path}（--force 可强制重扫）")
+            finalize_report(old)
+            if old.get("_report_schema") != 2:
+                old["_report_schema"] = 2
+                write_cache(cache_path, old)
+            print_report(old, missing, tmp)
+            return 0
 
     if jobs is None:
         jobs = max(1, min(4, (os.cpu_count() or 4) // 4))
@@ -365,19 +461,26 @@ def main():
         hits, sp = [], []
         for r in mine:
             hits += r["hits"]; sp += r["spectate"]
-        events = annotate(merge_hits(hits), merge_spans(sp))
         data[os.path.basename(src)] = {
             "dur": round(durs[src], 2),
             "frames": sum(r["frames"] for r in mine),
             "fps": fps, "chunks": len(mine),
-            "ocr": events,
+            "ocr": merge_hits(hits),
             "spectate_spans": merge_spans(sp),
             "audio_hot": audio_hot(src, os.path.join(tmp, f"a{i}.wav")),
-            "suggest": sequences(events, durs[src], merge_spans(sp)),
         }
-    json.dump(data, open(cache_path, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+    finalize_report(data)
+    data["_report_schema"] = 2
+    write_cache(cache_path, data)
     print_report(data, missing, tmp)
     return 0
+
+
+def write_cache(path, data):
+    staging = path + f".{os.getpid()}.tmp"
+    with open(staging, "w", encoding="utf-8") as target:
+        json.dump(data, target, ensure_ascii=False, indent=1)
+    os.replace(staging, path)
 
 
 def audio_hot(src, wav):
@@ -429,11 +532,16 @@ def print_report(data, missing, tmp):
         lines.append(f"  音频高能段 {len(v['audio_hot'])} 个：")
         for h in v["audio_hot"]:
             lines.append(f"    {h['start']:>8.1f}s ~ {h['end']:>8.1f}s  峰值 {h['peak']:.0f}")
-        lines.append(f"  建议剪辑区间 {len(v['suggest'])} 段（入点=首事件−{LEAD}s，出点=末事件+{HOLD}s／灭队+{HOLD_WIPE}s）：")
+        lines.append(f"  建议剪辑区间 {len(v['suggest'])} 段（入点=首事件−{LEAD}s，出点=末事件+{HOLD}s／连杀或灭队+{HOLD_WIPE}s）：")
         for s in v["suggest"]:
             flag = " 【灭队收尾】" if s["wipe"] else ""
             lines.append(f"    {s['in']:>8.2f} → {s['out']:>8.2f}  ({s['dur']:.2f}s){flag}")
             lines.append(f"       {' · '.join(s['steps'])}")
+        lines.append(f"  待人工复核 {len(v['review'])} 段（按优先级排列，未计入建议剪辑）：")
+        for window in v["review"]:
+            reasons = "；".join(REVIEW_REASONS[reason] for reason in window["reasons"])
+            peak = f"，峰值 {window['peak']:.0f}" if window["peak"] else ""
+            lines.append(f"    {window['in']:>8.2f} → {window['out']:>8.2f}  {reasons}{peak}")
     if missing:
         lines.append("\n缺失（跳过）: " + ", ".join(os.path.basename(m) for m in missing))
     text = "\n".join(lines)
