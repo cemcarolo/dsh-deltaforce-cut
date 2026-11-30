@@ -30,6 +30,8 @@ export const SKILL = {
     'User hands over Delta Force DVR clips (E:\\nvidia缓存视频\\即时回放) and asks to cut the kills, '
     + 'or asks to scan/review/redo a highlight cut, or to land it as a 剪映 draft.',
   content: readBody('SKILL.md'),
+  // 加载器校验要求 source 必须是字符串（register 只校验 name/description）
+  source: 'plugin:dsh-deltaforce-cut',
 }
 
 export function apply(ctx) {

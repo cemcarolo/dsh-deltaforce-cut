@@ -1,6 +1,6 @@
 {
   "name": "dsh-deltaforce-cut",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Cut Delta Force gameplay into kill highlights and JianyingPro drafts. · 三角洲击杀高光剪辑：扫横幅判击杀、找枪声卡点、出片并生成剪映草稿。",
   "type": "module",
   "main": "index.js",
