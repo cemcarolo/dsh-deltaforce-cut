@@ -27,13 +27,16 @@ export const SKILL = {
     + 'that actually caused the kill, rendering a preview, or generating a JianyingPro (剪映) draft. '
     + 'Ships this machine\'s paths, the user\'s editing taste, the scan/render/draft scripts, and the pitfalls.',
   whenToUse:
-    'User hands over Delta Force DVR clips (E:\\nvidia缓存视频\\即时回放) and asks to cut the kills, '
+    'User hands over Delta Force DVR clips (e.g. NVIDIA instant-replay files) and asks to cut the kills, '
     + 'or asks to scan/review/redo a highlight cut, or to land it as a 剪映 draft.',
-  content: readBody('SKILL.md'),
+  // 注意：正文在 apply() 里读，不要放在模块作用域——
+  // 模块会被 ESM 缓存，放这里会导致改了 SKILL.md 但重载后仍是旧正文。
   // 加载器校验要求 source 必须是字符串（register 只校验 name/description）
   source: 'plugin:dsh-deltaforce-cut',
+  // 把包目录暴露给模型：技能里的 scripts/xxx.py 都是相对这里的
+  resourceBase: { kind: 'directory', path: HERE },
 }
 
 export function apply(ctx) {
-  ctx.effect(() => ctx.skills.register(SKILL))
+  ctx.effect(() => ctx.skills.register({ ...SKILL, content: readBody('SKILL.md') }))
 }

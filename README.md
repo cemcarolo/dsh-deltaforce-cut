@@ -62,3 +62,34 @@ MIT
 两者可以串着用：洲洲时刻的片段直接喂给这个流程。
 
 它**不**录制、不直播、不发平台，也不替你写字幕和 BGM——那些留在剪映里做。
+
+## 平台与依赖（重要）
+
+**只支持 Windows。** 击杀横幅是用 `Windows.Media.Ocr` 读的，macOS / Linux 上没有这个 API，OCR 那一步会直接失败——不做跨平台降级，装之前请先确认这一点。
+
+脚本随包发布在 `scripts/`，运行时通过技能基目录定位。依赖：
+
+```bash
+pip install numpy imageio-ffmpeg winsdk
+```
+
+ffmpeg 由 `imageio-ffmpeg` 自带，不需要系统另装。
+
+## 路径都是默认值，可覆盖
+
+| 环境变量 | 作用 | 默认 |
+|---|---|---|
+| `DELTA_CUT_WORKSPACE` | 工作区（`render_tmp`、输出） | 当前目录 |
+| `DELTA_CUT_SRC` | 素材目录 | `E:\nvidia缓存视频\即时回放\Delta Force` |
+| `DELTA_CUT_OUT` | 成片输出 | `<工作区>/output` |
+| `JIANYING_DRAFTS` | 剪映草稿目录 | `E:\剪映\JianyingPro Drafts` |
+| `JY_INSTALL_DIR` | 剪映安装目录 | 自动探测版本号最大的 |
+
+## 扫描速度
+
+`scan_new.py` 会先探测素材的关键帧间隔：
+
+- **≤0.5 秒** → 用解码器层跳帧（`-skip_frame nokey`），实测约 **3 倍**提速
+- **>0.5 秒** → 自动退回逐帧扫描，否则横幅可能整段漏掉
+
+90 分钟素材在 120fps 1440p 上，全解码约 20 分钟，跳帧后约 7 分钟；再多文件并行可继续摊薄。
