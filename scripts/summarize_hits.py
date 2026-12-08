@@ -30,14 +30,17 @@ def classify(txt):
     return (verb, rest)
 
 
-def read_spec(tag):
+def read_tags(tag):
+    """返回 {t: (is_spectate, is_noncombat)}"""
     f = os.path.join(RT, tag, "hits_tagged.txt")
     d = {}
     if os.path.exists(f):
         for line in open(f, encoding="utf-8"):
             p = line.rstrip("\n").split("\t")
             if len(p) >= 2:
-                d[float(p[0])] = p[1].strip() == "SPEC"
+                spec = p[1].strip() == "SPEC"
+                bad = len(p) >= 4 and p[3].strip() == "NONCOMBAT"
+                d[float(p[0])] = (spec, bad)
     return d
 
 
@@ -48,7 +51,7 @@ def main():
         bf = os.path.join(RT, tag, "banner.txt")
         if not os.path.exists(bf):
             continue
-        spec = read_spec(tag)
+        tags = read_tags(tag)
         rows = []
         for line in open(bf, encoding="utf-8"):
             line = line.rstrip("\n")
@@ -56,12 +59,16 @@ def main():
                 continue
             t, txt = line.split("\t", 1)
             t = float(t)
-            if any(m in txt for m in MENU) or spec.get(t):
+            if any(m in txt for m in MENU):
+                continue
+            spec, bad = tags.get(t, (False, False))
+            if spec:
                 continue
             kind, rest = classify(txt)
-            rows.append((t, kind, rest, txt))
+            rows.append((t, kind, rest, txt, bad))
         combos, cur = [], None
         for r in rows:
+            r = r[:4] + r[4:5]
             if cur and r[0] - cur["end"] <= GAP:
                 cur["items"].append(r)
                 cur["end"] = r[0]
@@ -72,6 +79,8 @@ def main():
         if cur:
             combos.append(cur)
         for c in combos:
+            if c["items"][0][4] or c["items"][-1][4]:
+                continue  # 首/尾一帧是非战斗画面 → 整段剔（用户 2026-12-09 定）
             kinds = [x[1] for x in c["items"]]
             if all(k in ("ai", "other") for k in kinds):
                 continue

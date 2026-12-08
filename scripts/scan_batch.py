@@ -1,10 +1,11 @@
-"""批量扫描：中央「击败/击倒/灭队」横幅 + 左下状态栏，单文件一遍过。
+"""批量扫描：中央「击败/击倒/灭队」横幅 + 底栏 + 整帧缩略，单文件一遍过。
 
-每个命中帧存一张证据图（上=横幅带，下=底栏，用来判断是否观战）。
-只对横幅那半张做 OCR，避免底栏「查看淘汰详情」这类字误触发。
+每采样一帧产出两张图：
+  ev_*.jpg  = 上半横幅带 + 下半底栏（判观战 / 留证据）
+  th_*.jpg  = 整帧 480 宽缩略（判是不是地图·背包·结算这类非战斗画面）
 
 用法：python scan_batch.py <视频路径> <tag> [fps]
-产物：proj/render_tmp/<tag>/banner.txt、hits/<时间>.jpg
+产物：proj/render_tmp/<tag>/banner.txt、hits/hit_<t>.jpg、hits/thumb_<t>.jpg
 """
 import asyncio
 import io
@@ -63,19 +64,24 @@ def main():
         os.remove(os.path.join(hits, f))
     bw, bh = even(sw * BW), even(sh * BH)
     tw, th = even(sw * 1.0), even(sh * TH)
-    fc = (f"[0:v]fps={fps},split=2[a][c];"
+    fc = (f"[0:v]fps={fps},split=3[a][c][d];"
           f"[a]crop={bw}:{bh}:{even(sw*BX)}:{even(sh*BY)},scale={OUTW}:-1[bb];"
           f"[c]crop={tw}:{th}:0:{even(sh*TY)},scale={OUTW}:-1[bt];"
-          f"[bb][bt]vstack")
+          f"[bb][bt]vstack[ev];"
+          f"[d]scale=480:-1[th]")
     subprocess.run([FF, "-hide_banner", "-v", "error", "-i", src,
-                    "-filter_complex", fc, "-q:v", "2",
-                    os.path.join(hits, "f_%05d.jpg")], capture_output=True)
-    files = sorted(f for f in os.listdir(hits) if f.startswith("f_"))
+                    "-filter_complex", fc,
+                    "-map", "[ev]", "-q:v", "2", os.path.join(hits, "ev_%05d.jpg"),
+                    "-map", "[th]", "-q:v", "3", os.path.join(hits, "th_%05d.jpg")],
+                   capture_output=True)
+    files = sorted(f for f in os.listdir(hits) if f.startswith("ev_"))
     print(f"[{tag}] {sw}x{sh} {len(files)} frames fps={fps}", flush=True)
     banner_h = max(8, round(OUTW * bh / bw))
     rec, last = [], ""
     for i, n in enumerate(files):
+        num = n[3:-4]
         p = os.path.join(hits, n)
+        thp = os.path.join(hits, f"th_{num}.jpg")
         t = i / fps
         try:
             im = Image.open(p)
@@ -84,8 +90,9 @@ def main():
             top.save(b, "PNG")
             res = asyncio.run(ocr_bytes(b.getvalue()))
         except Exception:
-            im.close()
-            os.remove(p)
+            for q in (p, thp):
+                if os.path.exists(q):
+                    os.remove(q)
             continue
         im.close()
         txt = " ".join(re.sub(r"\s+", "", ln.text) for ln in res.lines if ln.text.strip())
@@ -94,8 +101,12 @@ def main():
             rec.append((round(t, 2), txt))
             last = key
             os.replace(p, os.path.join(hits, f"hit_{t:08.2f}.jpg"))
+            if os.path.exists(thp):
+                os.replace(thp, os.path.join(hits, f"thumb_{t:08.2f}.jpg"))
         else:
-            os.remove(p)
+            for q in (p, thp):
+                if os.path.exists(q):
+                    os.remove(q)
         if i and i % 1000 == 0:
             print(f"[{tag}] {i}/{len(files)} hits={len(rec)}", flush=True)
     with open(os.path.join(tmp, "banner.txt"), "w", encoding="utf-8") as f:
