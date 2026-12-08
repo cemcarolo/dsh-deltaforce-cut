@@ -43,6 +43,10 @@ async def ocr_bytes(data):
 
 
 def probe_size(src):
+    env = os.environ.get("SIZE")
+    if env and "x" in env:
+        w, h = env.lower().split("x")
+        return int(w), int(h)
     p = subprocess.run([FF, "-hide_banner", "-i", src], capture_output=True, timeout=240)
     txt = p.stderr.decode("utf-8", "ignore")
     m = re.search(r"Video:.*?(\d{2,5})x(\d{2,5})", txt)

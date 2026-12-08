@@ -101,6 +101,25 @@ def main():
     shutil.copyfile(local, dst)
     shutil.copyfile(local.replace(".mp4", "_plan.json"), dst.replace(".mp4", "_plan.json"))
     print(f"已入库: {dst}", flush=True)
+
+    # 交付清单表（硬规则）：<成片>_清单.md / _清单.csv 跟着成片走
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import csv as _csv
+
+        import make_table
+        md, rows, head = make_table.build(local.replace(".mp4", "_plan.json"), local)
+        md_local = local.replace(".mp4", "_清单.md")
+        csv_local = local.replace(".mp4", "_清单.csv")
+        open(md_local, "w", encoding="utf-8").write(md + "\n")
+        with open(csv_local, "w", encoding="utf-8-sig", newline="") as f:
+            _csv.writer(f).writerows(rows)
+        shutil.copyfile(md_local, dst.replace(".mp4", "_清单.md"))
+        shutil.copyfile(csv_local, dst.replace(".mp4", "_清单.csv"))
+        print("\n" + head, flush=True)
+        print(md, flush=True)
+    except Exception as e:  # 表没出来不能阻断出片，但必须喊一声
+        print(f"清单表生成失败，交付前手跑 make_table.py: {e}", flush=True)
     return 0
 
 
